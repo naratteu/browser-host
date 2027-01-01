@@ -24,8 +24,10 @@ function sameKey(given, expected) {
   return difference === 0;
 }
 
-function engineFailure(error) {
+function engineFailure(error, onCrash) {
   const message = error?.message ?? String(error);
+  // WebAssembly cannot go on after these, so every later request would fail too.
+  if (/\(ABORT\)|out of bounds|unreachable/.test(message)) onCrash?.(message);
   return /context|exceed/i.test(message)
     ? { status: 400, message, type: "invalid_request_error", code: "context_length_exceeded" }
     : { status: 500, message, type: "server_error", code: null };
@@ -71,7 +73,7 @@ function joinChunks(chunks) {
 // apiKey() returns the current key, and engine() the loaded wllama instance or null while it loads.
 // sampling has the settings the model's authors recommend, for what a request leaves out, and
 // withoutThinking the ones that only apply when thinking is off.
-export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, onRequest, onUsage, onLoop }) {
+export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, onRequest, onUsage, onLoop, onCrash }) {
   const created = Math.floor(Date.now() / 1000);
   const model = { id: modelId, object: "model", created, owned_by: "this-browser-tab" };
 
@@ -158,7 +160,7 @@ export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, 
       await generate(llm, body, signal, (chunk) => chunks.push(chunk));
       return json({ ...joinChunks(chunks), model: modelId });
     } catch (error) {
-      const { status, message, type, code } = engineFailure(error);
+      const { status, message, type, code } = engineFailure(error, onCrash);
       return failure(status, message, type, code);
     }
   }
@@ -190,7 +192,7 @@ export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, 
       () => { started(); write("data: [DONE]\n\n"); },
       (error) => {
         if (!answered) return startFailed(error);
-        const { message, type, code } = engineFailure(error);
+        const { message, type, code } = engineFailure(error, onCrash);
         send({ error: { message, type, param: null, code } });
       },
     ).finally(() => {
@@ -201,7 +203,7 @@ export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, 
     try {
       await Promise.race([start, new Promise((resolve) => setTimeout(resolve, FIRST_CHUNK_MS))]);
     } catch (error) {
-      const { status, message, type, code } = engineFailure(error);
+      const { status, message, type, code } = engineFailure(error, onCrash);
       return failure(status, message, type, code);
     }
     answered = true;

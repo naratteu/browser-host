@@ -4,7 +4,7 @@ const HF = "https://huggingface.co";
 // fall into repeating themselves more easily.
 const QWEN = { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5 };
 
-// Every model here has a torrent, made by ../torrents.mjs.
+// Every model here has a torrent, made by ../torrents.mjs, except one in several files: a torrent here is for one file.
 export const MODELS = [
   {
     id: "qwen3.5-2b", label: "Qwen3.5 2B (1.3 GB), balanced", sampling: QWEN,
@@ -26,6 +26,14 @@ export const MODELS = [
   {
     id: "qwen3.5-4b", label: "Qwen3.5 4B (2.7 GB), for a strong GPU", sampling: QWEN,
     url: `${HF}/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf`,
+  },
+  {
+    id: "lfm2.5-24b-a2b", label: "LFM2.5 24B (14.9 GB), for agents, needs 24 GB of memory", sampling: { temperature: 0.1, top_k: 50, repeat_penalty: 1.05 },
+    url: `${HF}/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_XL.gguf`,
+  },
+  {
+    id: "qwen4-35b-a3b", label: "Qwen4 35B (30.9 GB), best for agents, needs 32 GB of memory", sampling: QWEN, torrent: false,
+    url: `${HF}/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf`,
   },
 ];
 

@@ -2,7 +2,7 @@
 
 **Live:** https://naratteu.github.io/browser-host/llm/
 
-Pick a small model and press Start. The tab downloads it, runs it on the computer's GPU, and answers
+Pick a model and press Start. The tab downloads it, runs it on the computer's GPU, and answers
 on a public HTTPS address in OpenAI's API format, with an API key. Any tool that accepts a custom
 OpenAI base URL can use it for as long as the tab stays open.
 
@@ -43,6 +43,22 @@ failing test, fix it, and run the test again.
 | Gemma 4 E2B | 6 | gave up | 536 / 34 |
 | LFM3 1.7B | 5 | changed the test instead of the bug | 319 / 53 |
 
+Two bigger models are for computers with a lot of memory. They were measured as helpers of another
+agent, on five small jobs in a little Python project: find a function, sum up the errors in a log, fix a
+bug, rename a method, and write a class with a test. Each job ran once with a limit of 4 minutes, in
+opencode with a short prompt and four tools instead of its usual ones, which took 3,000 tokens instead
+of 15,000.
+
+| Model | Size | Jobs done | Time for all | Read / write, tokens per second |
+| --- | --- | --- | --- | --- |
+| Qwen4 35B | 30.9 GB | 5 of 5 | 7 min | 91 / 15 |
+| LFM2.5 24B | 14.9 GB | 3 of 5, 2 out of time | 13 min | 144 / 31 |
+| Qwen3.5 2B | 1.3 GB | 2 of 5 | 8 min | 325 / 44 |
+
+With opencode's usual prompt LFM2.5 24B did 1 of 5 and Qwen3.5 2B also 1 of 5, mostly out of time.
+Qwen4 was not tried that way. It also got 25 of 28 short questions right, where Qwen3.5 2B got 10. All
+this was on a Mac with 36 GB of memory, which swapped while Qwen4 ran.
+
 Qwen3.5 4B is listed but was not measured. Any other GGUF file can be used, from this computer or by
 its URL. LFM3 has its
 own license, which does not cover commercial use by companies with $10 million or more in revenue.
@@ -55,6 +71,7 @@ other visitors and the trackers can see the computer's IP address, and because i
 
 This is BitTorrent over WebRTC, with [WebTorrent](https://github.com/webtorrent/webtorrent). Each
 listed model has a torrent in `web/torrents/`, whose checksums every piece must match, whoever sent it.
+Qwen4 has none, because it comes in two files.
 Hugging Face is a web seed in it, so a model with no other visitors still downloads. If nothing
 arrives for a minute, the page downloads from Hugging Face without the torrent.
 
@@ -96,6 +113,11 @@ tabs on one address would keep cutting each other off.
   which is llama.cpp's server code in WebAssembly and WebGPU. A worker, because browsers slow down
   the timers of background tabs.
 - `web/page.js`: the page.
+- `engine/`: changes to wllama, as patches. Qwen4 has a table of 11.5 GB, more than WebAssembly can
+  address, so its rows are read from the file when a token needs them. One of its operations has no
+  WebGPU version and is made of others. And earlier conversations are kept in 1 GB instead of 8 GB,
+  because the engine crashed when they filled its 4 GB. If it crashes anyway, the page loads the model
+  again. `engine/build.sh` builds it, and `build.sh` downloads the result from this repository's releases.
 - `web/share.js`: sharing. It only fills and reads the engine's model cache. `web/models.js` lists the
   models, and `node torrents.mjs` makes the torrents for new ones.
 

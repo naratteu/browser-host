@@ -1,0 +1,377 @@
+diff --git a/cpp/wllama-context.h b/cpp/wllama-context.h
+index dccbaab..b0aaadc 100644
+--- a/cpp/wllama-context.h
++++ b/cpp/wllama-context.h
+@@ -974,6 +974,8 @@ struct wllama_context
+       params.flash_attn_type = req.flash_attn.value ? LLAMA_FLASH_ATTN_TYPE_AUTO : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+     if (req.swa_full.not_null())
+       params.swa_full = req.swa_full.value;
++    // states of earlier prompts. The default of 8 GB is more than the memory of wasm32, which has to hold more than these
++    params.cache_ram_mib = 1024;
+     if (req.n_ctx_checkpoints.not_null())
+       params.n_ctx_checkpoints = req.n_ctx_checkpoints.value;
+     if (req.checkpoint_min_step.not_null())
+@@ -1144,6 +1146,7 @@ struct wllama_context
+     // load model
+     llama_backend_init();
+     llama_numa_init(params.numa);
++    wllama_init_ple_rows();
+     const bool moe_cpu = req.moe_cpu.not_null() && req.moe_cpu.value;
+     const bool moe_disk = req.moe_disk.not_null() && req.moe_disk.value;
+     if (moe_disk)
+diff --git a/cpp/wllama-patch.cpp b/cpp/wllama-patch.cpp
+index f892d32..70603d7 100644
+--- a/cpp/wllama-patch.cpp
++++ b/cpp/wllama-patch.cpp
+@@ -22,6 +22,7 @@
+ #include "ggml-backend.h"
+ #include "ggml-cpu.h"
+ #include "../llama.cpp/ggml/src/ggml-backend-impl.h"
++#include "../llama.cpp/src/llama-ple-rows.h"
+ #include "gguf.h"
+ #include "llama.h"
+ #include "mtmd.h"
+@@ -641,3 +642,41 @@ extern "C" WGPUStatus __wrap_wgpuAdapterGetLimits(WGPUAdapter adapter, WGPULimit
+ }
+ 
+ #endif // WLLAMA_PATCH_WEBGPU
++
++//
++// PLE table (qwen4exp) read from the model file on demand
++//
++
++// reads many small rows at once, returns the number of rows read
++EM_ASYNC_JS(double, js_rows_read_impl, (const char *path_ptr, double base, double row_size, double rows_ptr, double n_rows, double out_ptr), {
++  return await _wllama_js_rows_read(UTF8ToString(Number(path_ptr)), base, row_size, rows_ptr, n_rows, out_ptr);
++});
++
++static const char *PLE_FILE = "ple.gguf";
++static const char *PLE_INFO_FILE = "ple-info.txt"; // "<ggml type> <offset of the table in the file>"
++static double s_ple_offset = 0;
++
++static void ple_rows_read(const int32_t *rows, size_t n_rows, size_t row_size, void *out)
++{
++  const double n = js_rows_read_impl(PLE_FILE, s_ple_offset, (double)row_size, (double)(uintptr_t)rows, (double)n_rows, (double)(uintptr_t)out);
++  if (n != (double)n_rows)
++    throw std::runtime_error("failed to read the PLE table");
++}
++
++void wllama_init_ple_rows()
++{
++  llama_ple_rows = {};
++  const double size = js_file_size_impl(PLE_INFO_FILE);
++  if (size < 0)
++    return;
++  if (!wllama_fs::use_async)
++    throw std::runtime_error("this model needs a browser with JSPI");
++  std::string info((size_t)size, 0);
++  if (js_file_read(PLE_INFO_FILE, 0, info.size(), &info[0]) != (ssize_t)info.size())
++    throw std::runtime_error("failed to read " + std::string(PLE_INFO_FILE));
++  int type = 0;
++  if (sscanf(info.c_str(), "%d %lf", &type, &s_ple_offset) != 2)
++    throw std::runtime_error("bad " + std::string(PLE_INFO_FILE));
++  llama_ple_rows.type = (ggml_type)type;
++  llama_ple_rows.read = ple_rows_read;
++}
+diff --git a/cpp/wllama-patch.h b/cpp/wllama-patch.h
+index 935a6b1..61efc7f 100644
+--- a/cpp/wllama-patch.h
++++ b/cpp/wllama-patch.h
+@@ -27,3 +27,6 @@ extern size_t wllama_fit_gpu_mem;
+ // buffer type of the MoE experts read from the model files on demand (moe_disk), it holds no memory
+ // the MoE cache reads the experts with ggml_backend_tensor_get
+ ggml_backend_buffer_type *wllama_moe_disk_buft(const std::vector<std::string> &model_paths);
++
++// if JS has set aside the PLE table of the model (see takePleTable in gguf-split.ts), read its rows from the file on demand
++void wllama_init_ple_rows();
+diff --git a/src/gguf-split.ts b/src/gguf-split.ts
+index e1ec695..5c700f2 100644
+--- a/src/gguf-split.ts
++++ b/src/gguf-split.ts
+@@ -53,6 +53,7 @@ interface GgufTensorInfo {
+   name: string;
+   raw: Uint8Array; // name, n_dims, dims and type, without the offset
+   offset: number; // relative to the data section
++  type: number;
+ }
+ 
+ interface GgufHeader {
+@@ -168,9 +169,10 @@ const parseHeader = (bytes: Uint8Array): GgufHeader => {
+     const start = r.pos;
+     const name = r.str();
+     const nDims = r.u32();
+-    r.skip(nDims * 8 + 4); // dims and type
++    r.skip(nDims * 8);
++    const type = r.u32();
+     const raw = r.slice(start);
+-    tensors.push({ name, raw, offset: r.u64() });
++    tensors.push({ name, raw, offset: r.u64(), type });
+   }
+   const dataStart = Math.ceil(r.pos / alignment) * alignment;
+   return {
+@@ -258,54 +260,95 @@ class Writer {
+   }
+ }
+ 
++export const PLE_FILE_NAME = 'ple.gguf';
++const PLE_INFO_FILE_NAME = 'ple-info.txt';
++const PLE_TENSOR = 'per_layer_token_embd.weight';
++
++interface Piece {
++  tensor: GgufTensorInfo;
++  blob: Blob;
++  start: number; // in the blob
++  end: number;
++}
++
+ /**
+- * Split a GGUF file of `GGUF_SPLIT_CONFIG.maxFileSize` or more into virtual shards named `<name>-0000k-of-0000n.gguf`.
+- * Smaller files and files that are already a split are returned as they are.
++ * Split a model of `GGUF_SPLIT_CONFIG.maxFileSize` or more into virtual shards named `<name>-0000k-of-0000n.gguf`.
++ * Smaller files are returned as they are. The files of a model that is already a split must be in order.
++ *
++ * The PLE table of qwen4exp (11.5 GB in one tensor) does not fit in any shard, or in the memory of the wasm. It is left out of the
++ * shards and returned in `extra`, for the wasm to read the rows it needs from the original file.
+  */
+-export const splitBigGguf = async (blob: Blob): Promise<Blob[]> => {
++export const splitBigGguf = async (
++  files: Blob[]
++): Promise<{ shards: Blob[]; extra: { blob: Blob; name: string }[] }> => {
+   const { maxFileSize, shardSize } = GGUF_SPLIT_CONFIG;
+-  if (blob.size < maxFileSize) return [blob];
+-  const header = await readHeader(blob);
+-  // a merged file can keep split.count = 1, its split keys are dropped below
+-  if (header.splitCount > 1) {
+-    throw new Error(
+-      'A shard of a split GGUF is bigger than 4GB, please split the model into smaller shards'
+-    );
++  if (files.every((f) => f.size < maxFileSize)) {
++    return { shards: files, extra: [] };
+   }
+-  const { tensors, alignment, dataStart } = header;
+-  const dataSize = blob.size - dataStart;
+-
+-  // tensors are stored in the order of the header, each one padded to the alignment
+-  const groups: GgufTensorInfo[][] = [];
+-  let groupStart = 0;
+-  tensors.forEach((t, i) => {
+-    const end = i + 1 < tensors.length ? tensors[i + 1].offset : dataSize;
+-    if (end < t.offset || (i === 0 && t.offset !== 0)) {
+-      throw new Error('GGUF tensors are not stored in order');
+-    }
+-    if (groups.length === 0 || end - groupStart > shardSize) {
+-      groups.push([]);
+-      groupStart = t.offset;
++  const headers = await Promise.all(files.map(readHeader));
++  const extra: { blob: Blob; name: string }[] = [];
++  const pieces: Piece[] = [];
++  headers.forEach(({ tensors, dataStart, splitCount }, f) => {
++    if (splitCount > 1 && splitCount !== files.length) {
++      throw new Error(
++        `This model has ${splitCount} files, but ${files.length} are given`
++      );
+     }
+-    groups[groups.length - 1].push(t);
++    // tensors are stored in the order of the header, each one padded to the alignment
++    tensors.forEach((tensor, i) => {
++      const start = dataStart + tensor.offset;
++      const end =
++        i + 1 < tensors.length
++          ? dataStart + tensors[i + 1].offset
++          : files[f].size;
++      if (end < start || (i === 0 && tensor.offset !== 0)) {
++        throw new Error('GGUF tensors are not stored in order');
++      }
++      if (tensor.name === PLE_TENSOR && end - start >= shardSize) {
++        extra.push(
++          { blob: files[f], name: PLE_FILE_NAME },
++          {
++            blob: new Blob([`${tensor.type} ${start}`]),
++            name: PLE_INFO_FILE_NAME,
++          }
++        );
++      } else {
++        pieces.push({ tensor, blob: files[f], start, end });
++      }
++    });
+   });
+ 
+-  const alignmentKv = header.kvs.find((kv) => kv.key === KEY_ALIGNMENT);
+-  const baseName = ((blob as File).name || 'model').replace(/\.gguf$/i, '');
++  const groups: Piece[][] = [];
++  for (const piece of pieces) {
++    const group = groups[groups.length - 1];
++    const previous = group?.[group.length - 1];
++    if (
++      !group ||
++      previous.blob !== piece.blob ||
++      previous.end !== piece.start ||
++      piece.end - group[0].start > shardSize
++    ) {
++      groups.push([piece]);
++    } else {
++      group.push(piece);
++    }
++  }
++
++  const [{ kvs: allKvs, version, alignment }] = headers;
++  const alignmentKv = allKvs.find((kv) => kv.key === KEY_ALIGNMENT);
++  const baseName = ((files[0] as File).name || 'model').replace(/\.gguf$/i, '');
+   const pad = (n: number) => String(n).padStart(5, '0');
+-  return groups.map((group, k) => {
+-    const start = group[0].offset;
+-    const end = k + 1 < groups.length ? groups[k + 1][0].offset : dataSize;
++  const shards = groups.map((group, k) => {
+     // same as llama-gguf-split: all metadata in the first shard, only the split keys in the others
+     const kvs =
+       k === 0
+-        ? header.kvs.filter((kv) => !kv.key.startsWith('split.'))
++        ? allKvs.filter((kv) => !kv.key.startsWith('split.'))
+         : alignmentKv
+           ? [alignmentKv]
+           : [];
+     const w = new Writer();
+     w.u32(GGUF_MAGIC);
+-    w.u32(header.version);
++    w.u32(version);
+     w.u64(group.length);
+     w.u64(kvs.length + 3);
+     for (const kv of kvs) w.bytes(kv.raw);
+@@ -317,16 +360,18 @@ export const splitBigGguf = async (blob: Blob): Promise<Blob[]> => {
+     w.u16(groups.length);
+     w.str(KEY_SPLIT_TENSORS_COUNT);
+     w.u32(GgufType.INT32);
+-    w.i32(tensors.length);
+-    for (const t of group) {
+-      w.bytes(t.raw);
+-      w.u64(t.offset - start);
++    w.i32(pieces.length);
++    for (const { tensor, start } of group) {
++      w.bytes(tensor.raw);
++      w.u64(start - group[0].start);
+     }
+-    const shardHeader = w.finish(alignment);
+-    const data = blob.slice(dataStart + start, dataStart + end);
+     return new File(
+-      [shardHeader, data],
++      [
++        w.finish(alignment),
++        group[0].blob.slice(group[0].start, group[group.length - 1].end),
++      ],
+       `${baseName}-${pad(k + 1)}-of-${pad(groups.length)}.gguf`
+     );
+   });
++  return { shards, extra };
+ };
+diff --git a/src/utils.ts b/src/utils.ts
+index 757e074..bee0759 100644
+--- a/src/utils.ts
++++ b/src/utils.ts
+@@ -219,13 +219,12 @@ export const prepareBlobs = async (
+     throw new Error('No model file is given');
+   }
+ 
+-  // a single file of 4GB or more is split into virtual shards
+-  if (blobs.length === 1) {
+-    blobs.splice(0, 1, ...(await splitBigGguf(blobs[0])));
+-  }
+-
+   // prepare model-XXXXX-of-XXXXX.gguf blobs
+   sortFileByShard(blobs);
++
++  // files of 4GB or more are split into virtual shards
++  const { shards, extra } = await splitBigGguf(blobs);
++  blobs.splice(0, blobs.length, ...shards);
+   const llm = blobs.map((blob, i) => ({
+     blob,
+     name: `model-${padDigits(i + 1, 5)}-of-${padDigits(blobs.length, 5)}.gguf`,
+@@ -252,6 +251,7 @@ export const prepareBlobs = async (
+       ...(mmproj ? [mmproj] : []),
+       ...(draftShard ? [{ blob: draftShard.blob, name: draftShard.name }] : []),
+       ...loras,
++      ...extra,
+     ],
+   };
+ };
+diff --git a/src/worker.ts b/src/worker.ts
+index f445ced..8a28f83 100644
+--- a/src/worker.ts
++++ b/src/worker.ts
+@@ -11,6 +11,7 @@
+  * - Unidirection: { verb, args }
+  */
+ 
++import { PLE_FILE_NAME } from './gguf-split';
+ import { glueDeserialize, glueSerialize } from './glue/glue';
+ import type { GlueMsg } from './glue/messages';
+ import {
+@@ -268,7 +269,10 @@ export class ProxyToWorker {
+       await this.fileAdd(
+         file.name,
+         file.blob.size,
+-        this.useAsyncFile ? undefined : file.blob,
++        // the rows of the PLE table are too many for a round trip to the main thread each
++        this.useAsyncFile && file.name !== PLE_FILE_NAME
++          ? undefined
++          : file.blob,
+         this.useAsyncFile ? getOPFSPath(file.blob) : undefined
+       );
+       if (this.useAsyncFile) {
+diff --git a/src/workers-code/llama-cpp.js b/src/workers-code/llama-cpp.js
+index 2af553c..014d0a5 100644
+--- a/src/workers-code/llama-cpp.js
++++ b/src/workers-code/llama-cpp.js
+@@ -266,6 +266,53 @@ const _wllama_js_file_read = async (path, offset, req_size, out_ptr) => {
+   return total;
+ };
+ 
++// Called from EM_ASYNC_JS stub in cpp/wllama-patch.cpp: copies n_rows rows of row_size bytes, in the order of the i32 list at rows_ptr.
++// One token needs a few rows of under 100 bytes from all over the file, so neither the read-ahead nor one round trip per row fits
++const ROWS_AT_ONCE = 256;
++const _wllama_js_rows_read = async (path, base, row_size, rows_ptr, n_rows, out_ptr) => {
++  const name = _stripModelsPrefix(path);
++  // a copy: the heap can grow while this waits
++  const rows = getHeapU8().slice(rows_ptr, rows_ptr + n_rows * 4);
++  const list = new Int32Array(rows.buffer);
++  const places = new Map(); // row -> where it goes, a row can be asked for more than once
++  list.forEach((row, i) => {
++    if (places.has(row)) places.get(row).push(i);
++    else places.set(row, [i]);
++  });
++  const wanted = [...places.keys()].sort((a, b) => a - b);
++  let done = 0;
++  const put = (row, bytes) => {
++    if (bytes.length !== row_size) throw new Error('the table ends too early');
++    for (const i of places.get(row)) {
++      getHeapU8().set(bytes, out_ptr + i * row_size);
++      done++;
++    }
++  };
++  if (opfsFiles[name] && !opfsFiles[name].failed) {
++    let ok = true;
++    for (const row of wanted) {
++      const to = out_ptr + places.get(row)[0] * row_size;
++      if ((await opfsRead(name, base + row * row_size, row_size, to)) !== row_size) {
++        ok = false;
++        break;
++      }
++      put(row, getHeapU8().slice(to, to + row_size));
++    }
++    if (ok) return done;
++    done = 0;
++  }
++  const { blob } = fsFiles[name];
++  for (let i = 0; i < wanted.length; i += ROWS_AT_ONCE) {
++    await Promise.all(
++      wanted.slice(i, i + ROWS_AT_ONCE).map(async (row) => {
++        const start = base + row * row_size;
++        put(row, new Uint8Array(await blob.slice(start, start + row_size).arrayBuffer()));
++      })
++    );
++  }
++  return done;
++};
++
+ const readFileBytes = async (name, offset, req_size) => {
+   pendingReadPromise = new Promise((res, rej) => {
+     pendingReadResolve = res;

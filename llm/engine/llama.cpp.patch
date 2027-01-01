@@ -1,0 +1,139 @@
+diff --git a/src/llama-ple-rows.h b/src/llama-ple-rows.h
+new file mode 100644
+index 0000000..d368c4a
+--- /dev/null
++++ b/src/llama-ple-rows.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++#include "ggml.h"
++
++#include <cstddef>
++#include <cstdint>
++
++// The PLE table of qwen4exp is bigger than the memory of wasm32. If read is set before the model is loaded, the model must not
++// have the table, and the rows that a batch needs are read with it.
++struct llama_ple_rows_source {
++    ggml_type type = GGML_TYPE_F32;
++    void (*read)(const int32_t * rows, size_t n_rows, size_t row_size, void * out) = nullptr;
++};
++extern llama_ple_rows_source llama_ple_rows;
+diff --git a/src/models/models.h b/src/models/models.h
+index 8a27c7a..d3c9263 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3,6 +3,7 @@
+ #include "llama-model.h"
+ #include "llama-graph.h"
+ #include "llama-model-loader.h"
++#include "../llama-ple-rows.h"
+ 
+ // note: almost all graphs require at least sqrtf, so include cmath globally
+ #include <cmath>
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 8471746..d1b18fd 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -253,8 +253,10 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+             ple_rows = ple_w->tensor->ne[1];
+         }
+ 
+-        per_layer_tok_embd = create_tensor(tn(LLM_TENSOR_PER_LAYER_TOKEN_EMBD, "weight"),
+-                                           { hparams.ple_head_dim, ple_rows }, TENSOR_READ_LAZY);
++        if (!llama_ple_rows.read) {
++            per_layer_tok_embd = create_tensor(tn(LLM_TENSOR_PER_LAYER_TOKEN_EMBD, "weight"),
++                                               { hparams.ple_head_dim, ple_rows }, TENSOR_READ_LAZY);
++        }
+         // an FP8 table keeps its checkpoint bytes, so its per-tensor scale is applied after the gather
+         per_layer_tok_embd_s = create_tensor(tn(LLM_TENSOR_PER_LAYER_TOKEN_EMBD, "scale"), { 1 }, TENSOR_NOT_REQUIRED);
+         if (per_layer_tok_embd_s && per_layer_tok_embd_s->type != GGML_TYPE_F32) {
+@@ -1167,8 +1169,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_mask(
+ 
+     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
+     // which is the lightning indexer with every head weight set to that scale
++#ifdef __EMSCRIPTEN__
++    // WebGPU has no lightning indexer, and running it on the CPU costs a round trip for each layer: the same in basic operations
++    ggml_tensor * keys  = ggml_reshape_2d(ctx0, pooled, idx_dim, n_pool);
++    ggml_tensor * heads = ggml_mul_mat(ctx0, keys, ggml_reshape_2d(ctx0, q, idx_dim, n_idx_h*n_tokens)); // [n_pool, n_idx_h*n_tokens]
++    heads = ggml_scale(ctx0, ggml_relu(ctx0, heads), 1.0f/sqrtf((float) idx_dim));
++    heads = ggml_reshape_3d(ctx0, heads, n_pool, n_idx_h, n_tokens);
++    heads = ggml_cont(ctx0, ggml_permute(ctx0, heads, 1, 0, 2, 3)); // [n_idx_h, n_pool, n_tokens]
++    ggml_tensor * score = ggml_reshape_2d(ctx0, ggml_sum_rows(ctx0, heads), n_pool, n_tokens);
++    score = ggml_add(ctx0, score, ggml_cast(ctx0, inp_kpool->pool_mask, GGML_TYPE_F32)); // [n_pool, n_tokens]
++#else
+     ggml_tensor * weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
+     ggml_tensor * score = ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask); // [n_pool, n_tokens]
++#endif
+     cb(score, "indexer_score", il);
+ 
+     const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
+@@ -1657,6 +1670,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+     return cur;
+ }
+ 
++// see llama-ple-rows.h
++llama_ple_rows_source llama_ple_rows;
++
+ // PLE n-gram hash embedding: each token gathers ple_n_heads rows of a shared table.
+ //   mixed_n = (t[p]*m[0]) ^ ... ^ (t[p-n+1]*m[n-1]);  row = mixed_n % vocab[h] + offset[h]
+ // The hash runs host-side because ggml has no int64 and no xor. EOS resets the window.
+@@ -1671,10 +1687,14 @@ public:
+ 
+     bool can_reuse(const llm_graph_params & params) override {
+         mctx = params.mctx ? static_cast<const llama_memory_hybrid_idx_context *>(params.mctx)->get_attn() : nullptr;
++        if (emb) {
++            return emb->ne[1] == (int64_t) params.ubatch.n_tokens;
++        }
+         return rows->ne[0] == (int64_t) model.hparams.ple_n_heads * params.ubatch.n_tokens;
+     }
+ 
+     ggml_tensor * rows = nullptr;   // I32 [ple_n_heads * n_tokens]
++    ggml_tensor * emb  = nullptr;   // F32 [ple_head_dim * ple_n_heads, n_tokens], instead of rows if the table is not in the model
+ 
+     const llama_model & model;
+ 
+@@ -1758,6 +1778,25 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
+         }
+     }
+ 
++    if (emb) {
++        const int64_t dim      = hparams.ple_head_dim;
++        const size_t  row_size = ggml_row_size(llama_ple_rows.type, dim);
++        std::vector<uint8_t> raw(idx.size() * row_size);
++        llama_ple_rows.read(idx.data(), idx.size(), row_size, raw.data());
++
++        std::vector<float> values(idx.size() * dim);
++        if (llama_ple_rows.type == GGML_TYPE_F32) {
++            memcpy(values.data(), raw.data(), raw.size());
++        } else {
++            const auto to_float = ggml_get_type_traits(llama_ple_rows.type)->to_float;
++            for (size_t i = 0; i < idx.size(); ++i) {
++                to_float(raw.data() + i*row_size, values.data() + i*dim, dim);
++            }
++        }
++        ggml_backend_tensor_set(emb, values.data(), 0, ggml_nbytes(emb));
++        return;
++    }
++
+     {
+         ggml_tensor * ple = model.per_layer_tok_embd;
+ 
+@@ -1823,6 +1862,18 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
+     // the attention cells see every ubatch regardless of the layer types
+     auto ple_inp = std::make_unique<llm_graph_input_qwen4exp_ple>(model, mctx_hyb ? mctx_hyb->get_attn() : nullptr);
+ 
++    if (!model.per_layer_tok_embd) {
++        ggml_tensor * emb = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.ple_head_dim * n_heads, n_tokens);
++        ggml_set_input(emb);
++        ple_inp->emb = emb;
++        res->add_input(std::move(ple_inp));
++        if (model.per_layer_tok_embd_s) {
++            emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
++        }
++        cb(emb, "ple_embd", -1);
++        return emb;
++    }
++
+     ple_inp->rows = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_heads * n_tokens);
+     ggml_set_input(ple_inp->rows);
+     ggml_tensor * rows = ple_inp->rows;

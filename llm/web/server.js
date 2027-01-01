@@ -15,7 +15,7 @@ const log = (text, bad = false) => tell("log", { text, bad });
 let engine = null;
 let apiKey = null;
 
-async function loadModel({ url, file, contextSize }) {
+async function loadModel({ url, files, contextSize }) {
   const wllama = new Wllama({ default: new URL("./wllama/wllama.wasm", import.meta.url).href }, { logger: LoggerWithoutDebug });
   const settings = {
     n_ctx: contextSize,
@@ -23,7 +23,7 @@ async function loadModel({ url, file, contextSize }) {
     n_parallel: 2,
     progressCallback: ({ loaded, total }) => tell("progress", { loaded, total }),
   };
-  await (file ? wllama.loadModel([file], settings) : wllama.loadModelFromUrl(url, settings));
+  await (files ? wllama.loadModel(files, settings) : wllama.loadModelFromUrl(url, settings));
   engine = wllama;
   // The engine asks for the default adapter too, so this is the GPU it runs on.
   const adapter = await navigator.gpu?.requestAdapter();
@@ -74,6 +74,21 @@ async function publish({ relay, handler }) {
   throw new Error("no relay could host this tab");
 }
 
+// Loads the model again after the engine crashed. Until then requests get a 503.
+async function restart(model, reason) {
+  if (!engine) return; // several requests can fail at once
+  const crashed = engine;
+  engine = null;
+  log(`the engine stopped (${reason.trim()}), so the model is loaded again`, true);
+  try {
+    await crashed.exit().catch(() => {});
+    await loadModel(model);
+    tell("ready");
+  } catch (error) {
+    tell("failed", { message: error?.message ?? String(error) });
+  }
+}
+
 // The first message starts the server. A later one only replaces the API key.
 onmessage = async ({ data: options }) => {
   apiKey = options.apiKey;
@@ -86,6 +101,7 @@ onmessage = async ({ data: options }) => {
     engine: () => engine,
     onRequest: (body) => tell("request", { messages: body.messages.length, tools: body.tools?.length ?? 0, stream: !!body.stream }),
     onUsage: (usage, timings) => tell("usage", { usage, timings }),
+    onCrash: (reason) => restart(options.model, reason),
     onLoop: () => log("the model kept repeating itself, so the answer was ended", true),
   });
   try {

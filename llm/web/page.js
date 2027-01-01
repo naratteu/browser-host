@@ -82,16 +82,21 @@ function chosenModel() {
   const choice = $("model").value;
   if (choice === "link") return linked;
   if (choice === "file") {
-    const [file] = $("customFile").files;
-    return { id: idOf(file.name), file };
+    const files = [...$("customFile").files];
+    return { ...modelNamed(files[0].name), files };
   }
   if (choice === "url") {
     const url = $("customUrl").value.trim();
-    return { id: idOf(decodeURIComponent(new URL(url).pathname.split("/").pop())), url };
+    return { ...modelNamed(decodeURIComponent(new URL(url).pathname.split("/").pop())), url };
   }
-  return { ...MODELS.find(({ id }) => id === choice), torrent: torrentOf(choice), listed: true };
+  return { torrent: torrentOf(choice), ...MODELS.find(({ id }) => id === choice), listed: true };
 }
-const idOf = (fileName) => fileName.replace(/\.gguf$/i, "").toLowerCase();
+// A listed model can also come from another place, and needs the same settings then.
+function modelNamed(fileName) {
+  const listed = MODELS.find(({ url }) => url.endsWith(`/${fileName}`));
+  return { id: idOf(fileName), sampling: listed?.sampling, withoutThinking: listed?.withoutThinking };
+}
+const idOf = (fileName) => fileName.replace(/(-\d{5}-of-\d{5})?\.gguf$/i, "").toLowerCase();
 
 // The model in this page's own address: ?model= with a listed id, or with a magnet link.
 function readLink() {
@@ -128,7 +133,7 @@ async function share(step) {
   try {
     const { Share } = await import("./share.js");
     if (serving !== started || !canShare()) return;
-    current = sharing ??= new Share(started.model);
+    current = sharing ??= new Share({ ...started.model, file: started.model.files?.[0] });
     await step(current);
     return true;
   } catch (error) {
@@ -144,10 +149,11 @@ function stopSharing(options) {
   showSharing();
 }
 
-// Why a ticked tab is not sharing, or nothing while it is about to.
+// Why a ticked tab is not sharing, or nothing while it is about to. Two tabs would write to the same files.
 function notSharing() {
   if (!serving) return "Sharing starts when this tab serves.";
   if (serving.temporary) return "Not sharing: another tab of this page already serves.";
+  if (serving.model.torrent === false || serving.model.files?.length > 1) return "Not sharing: only a model in one file can be shared.";
   return "";
 }
 
@@ -177,8 +183,7 @@ const seedShared = () => share(async (current) => {
   log("passing the model on to other visitors");
 });
 
-// Two tabs would write to the same files.
-const canShare = () => $("share").checked && !serving.temporary;
+const canShare = () => $("share").checked && !notSharing();
 
 async function start() {
   let model = chosenModel();
@@ -208,7 +213,7 @@ async function start() {
   worker.onmessage = ({ data }) => EVENTS[data.type](data);
   worker.onerror = (event) => EVENTS.failed({ message: event.message || "the worker could not start" });
   worker.postMessage({
-    model: { id: model.id, url: model.url, file: model.file, sampling: model.sampling, withoutThinking: model.withoutThinking, contextSize },
+    model: { id: model.id, url: model.url, files: model.files, sampling: model.sampling, withoutThinking: model.withoutThinking, contextSize },
     apiKey: saved.apiKey,
     relay: {
       requested: new URLSearchParams(location.search).getAll("relay"),

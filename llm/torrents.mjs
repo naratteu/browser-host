@@ -8,7 +8,7 @@ import createTorrent from "create-torrent";
 import { MODELS, PIECE_LENGTH, TRACKERS, torrentOf } from "./web/models.js";
 
 mkdirSync(new URL("web/torrents", import.meta.url), { recursive: true });
-for (const { id, url } of MODELS) {
+for (const { id, url } of MODELS.filter(({ torrent }) => torrent !== false)) {
   const output = new URL(`web/${torrentOf(id)}`, import.meta.url);
   if (existsSync(output)) continue;
   const head = await fetch(url, { method: "HEAD", redirect: "manual" });

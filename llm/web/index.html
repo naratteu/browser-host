@@ -54,7 +54,7 @@
         <option value="32768" selected>32,768</option><option value="65536">65,536</option>
       </select></label>
     </div>
-    <label hidden><span class="label">GGUF file, which stays on this computer unless it is shared</span><input id="customFile" type="file" accept=".gguf"></label>
+    <label hidden><span class="label">GGUF file, or all parts of a split one. It stays on this computer unless it is shared</span><input id="customFile" type="file" accept=".gguf" multiple></label>
     <label hidden><span class="label">GGUF file URL</span><input id="customUrl" type="url" placeholder="https://huggingface.co/…/resolve/main/model.gguf"></label>
     <div id="linkNote" class="label" hidden>Whoever made the link chose this model. It runs inside the browser's sandbox, but its answers are up to them.
       <span id="visitorsOnly">It is only in other visitors' tabs, so sharing stays on.</span></div>
