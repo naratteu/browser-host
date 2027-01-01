@@ -26,6 +26,10 @@ The Responses API (`/v1/responses`, which Codex uses) and Anthropic's Messages A
 Thinking is off unless a request sets `reasoning_effort`, because a small model spends most of its
 output on it.
 
+Small models can get stuck repeating themselves. The page fills in the sampling settings each model's
+authors recommend, unless a request has its own, and ends an answer with `finish_reason: "length"` when
+it notices the same piece of text over and over.
+
 ## Models
 
 The browser downloads the model once and keeps it. Measured on an Apple M3 Pro on
@@ -39,7 +43,8 @@ failing test, fix it, and run the test again.
 | Gemma 4 E2B | 6 | gave up | 536 / 34 |
 | LFM3 1.7B | 5 | changed the test instead of the bug | 319 / 53 |
 
-Qwen3.5 4B is listed but was not measured. Any other GGUF file can be used by its URL. LFM3 has its
+Qwen3.5 4B is listed but was not measured. Any other GGUF file can be used, from this computer or by
+its URL. LFM3 has its
 own license, which does not cover commercial use by companies with $10 million or more in revenue.
 
 ## Sharing the model
@@ -52,6 +57,11 @@ This is BitTorrent over WebRTC, with [WebTorrent](https://github.com/webtorrent/
 listed model has a torrent in `web/torrents/`, whose checksums every piece must match, whoever sent it.
 Hugging Face is a web seed in it, so a model with no other visitors still downloads. If nothing
 arrives for a minute, the page downloads from Hugging Face without the torrent.
+
+While a tab shares, it shows a link that opens this page with its model: `?model=` and a listed id, or a
+magnet link. That also works for a GGUF file picked from the computer, which nobody else hosts: others
+download it from that tab, and then from each other. It is gone once no tab that has it is open. A
+linked model is kept apart from the listed ones, and the page says that someone else chose it.
 
 - With Hugging Face blocked, LFM3 1.7B (1.1 GB) came entirely from one other tab, in 90 seconds.
   That was two tabs on one computer.

@@ -54,9 +54,12 @@
         <option value="32768" selected>32,768</option><option value="65536">65,536</option>
       </select></label>
     </div>
-    <label id="custom" hidden><span class="label">GGUF file URL</span><input id="customUrl" type="url" placeholder="https://huggingface.co/…/resolve/main/model.gguf"></label>
+    <label hidden><span class="label">GGUF file, which stays on this computer unless it is shared</span><input id="customFile" type="file" accept=".gguf"></label>
+    <label hidden><span class="label">GGUF file URL</span><input id="customUrl" type="url" placeholder="https://huggingface.co/…/resolve/main/model.gguf"></label>
+    <div id="linkNote" class="label" hidden>Whoever made the link chose this model. It runs inside the browser's sandbox, but its answers are up to them.
+      <span id="visitorsOnly">It is only in other visitors' tabs, so sharing stays on.</span></div>
     <label class="check"><input id="share" type="checkbox"><span>Share the model with other visitors
-      <span class="label">Downloads from their tabs as well as from Hugging Face, and passes the model on
+      <span class="label">Downloads from their tabs as well as from the web, and passes the model on
       while this tab serves. They can see this computer's IP address, and it uses upload bandwidth.</span></span></label>
     <div class="field" style="margin:1rem 0 0">
       <button class="primary" id="start">Start serving</button>
@@ -65,6 +68,10 @@
     </div>
     <progress id="progress" max="1" value="0" hidden></progress>
     <div id="sharing" class="label" hidden></div>
+    <div id="linkRow" hidden>
+      <div class="label" style="margin-top:.6rem">Link that opens this page with this model. Others download it from this tab while it is open.</div>
+      <div class="field"><code id="link"></code><button type="button" data-copy="link">Copy</button></div>
+    </div>
   </form>
 
   <div class="card" id="connection" hidden>

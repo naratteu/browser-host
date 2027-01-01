@@ -15,14 +15,15 @@ const log = (text, bad = false) => tell("log", { text, bad });
 let engine = null;
 let apiKey = null;
 
-async function loadModel({ url, contextSize }) {
+async function loadModel({ url, file, contextSize }) {
   const wllama = new Wllama({ default: new URL("./wllama/wllama.wasm", import.meta.url).href }, { logger: LoggerWithoutDebug });
-  await wllama.loadModelFromUrl(url, {
+  const settings = {
     n_ctx: contextSize,
     // Agents send small side requests, such as naming the conversation, next to the main one.
     n_parallel: 2,
     progressCallback: ({ loaded, total }) => tell("progress", { loaded, total }),
-  });
+  };
+  await (file ? wllama.loadModel([file], settings) : wllama.loadModelFromUrl(url, settings));
   engine = wllama;
   // The engine asks for the default adapter too, so this is the GPU it runs on.
   const adapter = await navigator.gpu?.requestAdapter();
@@ -80,9 +81,12 @@ onmessage = async ({ data: options }) => {
   const handler = createApi({
     apiKey: () => apiKey,
     modelId: options.model.id,
+    sampling: options.model.sampling,
+    withoutThinking: options.model.withoutThinking,
     engine: () => engine,
     onRequest: (body) => tell("request", { messages: body.messages.length, tools: body.tools?.length ?? 0, stream: !!body.stream }),
     onUsage: (usage, timings) => tell("usage", { usage, timings }),
+    onLoop: () => log("the model kept repeating itself, so the answer was ended", true),
   });
   try {
     await Promise.all([loadModel(options.model), publish({ relay: options.relay, handler })]);

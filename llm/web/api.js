@@ -31,8 +31,47 @@ function engineFailure(error) {
     : { status: 500, message, type: "server_error", code: null };
 }
 
+// A small model can get stuck repeating itself, and would go on until the context is full. This
+// says whether the end of the text is one piece (up to 400 characters) over and over.
+const LOOP_LENGTH = 1000;
+const LOOP_REPEATS = 6;
+export function isLooping(text) {
+  const end = text.slice(-LOOP_REPEATS * 400 - 400).replace(/^\s*\d+[.)]/gm, "#"); // numbered lists loop too
+  for (let unit = 1; unit <= 400; unit++) {
+    const needed = Math.max(LOOP_LENGTH, unit * LOOP_REPEATS) - unit;
+    let same = 0;
+    while (same < needed && same + unit < end.length && end.at(-1 - same) === end.at(-1 - same - unit)) same++;
+    if (same === needed) return true;
+  }
+  return false;
+}
+
+// Joins streamed chunks into the response a request without "stream" gets.
+function joinChunks(chunks) {
+  const { id, created, system_fingerprint } = chunks[0];
+  const message = { role: "assistant", content: null };
+  const response = { id, object: "chat.completion", created, system_fingerprint, choices: [{ index: 0, message, finish_reason: null }] };
+  for (const { choices, usage, timings } of chunks) {
+    if (usage) Object.assign(response, { usage, timings });
+    for (const { delta, finish_reason, logprobs } of choices ?? []) {
+      if (finish_reason) response.choices[0].finish_reason = finish_reason;
+      if (logprobs?.content) (response.choices[0].logprobs ??= { content: [] }).content.push(...logprobs.content);
+      for (const field of ["content", "reasoning_content"]) if (delta[field]) message[field] = (message[field] ?? "") + delta[field];
+      for (const { index, id, type, function: call } of delta.tool_calls ?? []) {
+        const known = (message.tool_calls ??= [])[index] ??= { id, type: type ?? "function", function: { name: "", arguments: "" } };
+        known.function.name += call?.name ?? "";
+        known.function.arguments += call?.arguments ?? "";
+      }
+    }
+  }
+  if (!message.tool_calls) message.content ??= "";
+  return response;
+}
+
 // apiKey() returns the current key, and engine() the loaded wllama instance or null while it loads.
-export function createApi({ apiKey, modelId, engine, onRequest, onUsage }) {
+// sampling has the settings the model's authors recommend, for what a request leaves out, and
+// withoutThinking the ones that only apply when thinking is off.
+export function createApi({ apiKey, modelId, sampling, withoutThinking, engine, onRequest, onUsage, onLoop }) {
   const created = Math.floor(Date.now() / 1000);
   const model = { id: modelId, object: "model", created, owned_by: "this-browser-tab" };
 
@@ -65,15 +104,59 @@ export function createApi({ apiKey, modelId, engine, onRequest, onUsage }) {
     const thinking = !!body.reasoning_effort && body.reasoning_effort !== "none";
     body.chat_template_kwargs = { enable_thinking: thinking, ...body.chat_template_kwargs };
 
+    body = { ...sampling, ...(!thinking && withoutThinking), ...body };
+
     onRequest?.(body);
     return body.stream ? stream(llm, body, request.signal) : complete(llm, body, request.signal);
   };
 
+  // Every request streams from the engine, so that a loop can be noticed and stopped.
+  async function generate(llm, body, signal, onChunk) {
+    const looping = new AbortController();
+    let text = "", checked = 0, last;
+    try {
+      await llm.createChatCompletion({
+        ...body,
+        stream: true,
+        stream_options: { ...body.stream_options, include_usage: true },
+        timings_per_token: true,
+        abortSignal: AbortSignal.any([signal, looping.signal]),
+        onData(chunk) {
+          if (looping.signal.aborted) return;
+          last = chunk;
+          const delta = chunk.choices?.[0]?.delta;
+          text += delta?.content ?? delta?.reasoning_content ?? delta?.tool_calls?.[0]?.function?.arguments ?? "";
+          if (text.length - checked > 200) {
+            checked = text.length;
+            if (isLooping(text)) looping.abort();
+          }
+          if (chunk.usage) onUsage?.(chunk.usage, chunk.timings);
+          else if (!body.timings_per_token) chunk = { ...chunk, timings: undefined };
+          onChunk(chunk);
+        },
+      });
+    } catch (error) {
+      if (!looping.signal.aborted || signal.aborted) throw error;
+    }
+    if (!looping.signal.aborted) return;
+    // Ends like an answer that reached its length limit, which clients know how to handle.
+    onLoop?.();
+    const { id, created, object, system_fingerprint, timings } = last;
+    const { prompt_n = 0, cache_n = 0, predicted_n = 0 } = timings ?? {};
+    const usage = {
+      prompt_tokens: prompt_n + cache_n, completion_tokens: predicted_n, total_tokens: prompt_n + cache_n + predicted_n,
+      prompt_tokens_details: { cached_tokens: cache_n },
+    };
+    onUsage?.(usage, timings);
+    onChunk({ id, created, object, system_fingerprint, choices: [{ index: 0, delta: {}, finish_reason: "length" }] });
+    onChunk({ id, created, object, system_fingerprint, choices: [], usage, timings });
+  }
+
   async function complete(llm, body, signal) {
     try {
-      const result = await llm.createChatCompletion({ ...body, stream: false, abortSignal: signal });
-      onUsage?.(result.usage, result.timings);
-      return json({ ...result, model: modelId });
+      const chunks = [];
+      await generate(llm, body, signal, (chunk) => chunks.push(chunk));
+      return json({ ...joinChunks(chunks), model: modelId });
     } catch (error) {
       const { status, message, type, code } = engineFailure(error);
       return failure(status, message, type, code);
@@ -95,21 +178,13 @@ export function createApi({ apiKey, modelId, engine, onRequest, onUsage }) {
     let answered = false;
     const keepAlive = setInterval(() => write(": keep-alive\n\n"), KEEP_ALIVE_MS);
 
-    const run = llm.createChatCompletion({
-      ...body,
-      stream_options: { ...body.stream_options, include_usage: true },
-      abortSignal: AbortSignal.any([signal, gone.signal]),
-      onData(chunk) {
-        started();
-        if (chunk.usage) {
-          onUsage?.(chunk.usage, chunk.timings);
-          if (!wantsUsage) {
-            if (!chunk.choices?.length) return;
-            delete chunk.usage;
-          }
-        }
-        send({ ...chunk, model: modelId });
-      },
+    const run = generate(llm, body, AbortSignal.any([signal, gone.signal]), (chunk) => {
+      started();
+      if (chunk.usage && !wantsUsage) {
+        if (!chunk.choices?.length) return;
+        chunk = { ...chunk, usage: undefined };
+      }
+      send({ ...chunk, model: modelId });
     });
     run.then(
       () => { started(); write("data: [DONE]\n\n"); },

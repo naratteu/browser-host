@@ -5,10 +5,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import createTorrent from "create-torrent";
-import { MODELS, torrentOf } from "./web/models.js";
-
-// Browsers can only use trackers that speak WebSocket.
-const TRACKERS = [["wss://tracker.openwebtorrent.com"], ["wss://tracker.webtorrent.dev"]];
+import { MODELS, PIECE_LENGTH, TRACKERS, torrentOf } from "./web/models.js";
 
 mkdirSync(new URL("web/torrents", import.meta.url), { recursive: true });
 for (const { id, url } of MODELS) {
@@ -26,7 +23,7 @@ for (const { id, url } of MODELS) {
   source.pause();
   Object.assign(source, { name, size: Number(size) });
   const torrent = await new Promise((resolve, reject) => createTorrent(source, {
-    name, pieceLength: 4 << 20, urlList: [pinned], announceList: TRACKERS,
+    name, pieceLength: PIECE_LENGTH, urlList: [pinned], announceList: TRACKERS.map((url) => [url]),
   }, (error, made) => (error ? reject(error) : resolve(made))));
   if (hash.digest("hex") !== sha256) throw new Error(`${name} is not the file on Hugging Face`);
   writeFileSync(output, torrent);

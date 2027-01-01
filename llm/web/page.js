@@ -79,12 +79,35 @@ function showConnection() {
 }
 
 function chosenModel() {
-  const listed = MODELS.find(({ id }) => id === $("model").value);
-  if (listed) return listed;
-  const url = $("customUrl").value.trim();
-  const file = decodeURIComponent(new URL(url).pathname.split("/").pop());
-  return { id: file.replace(/\.gguf$/i, "").toLowerCase(), url };
+  const choice = $("model").value;
+  if (choice === "link") return linked;
+  if (choice === "file") {
+    const [file] = $("customFile").files;
+    return { id: idOf(file.name), file };
+  }
+  if (choice === "url") {
+    const url = $("customUrl").value.trim();
+    return { id: idOf(decodeURIComponent(new URL(url).pathname.split("/").pop())), url };
+  }
+  return { ...MODELS.find(({ id }) => id === choice), torrent: torrentOf(choice), listed: true };
 }
+const idOf = (fileName) => fileName.replace(/\.gguf$/i, "").toLowerCase();
+
+// The model in this page's own address: ?model= with a listed id, or with a magnet link.
+function readLink() {
+  const link = new URLSearchParams(location.search).get("model");
+  if (!link?.startsWith("magnet:?")) return null;
+  const magnet = new URLSearchParams(link.slice("magnet:?".length));
+  const hash = /^urn:btih:([0-9a-f]{40})$/i.exec(magnet.get("xt"))?.[1].toLowerCase();
+  const name = magnet.get("dn")?.split(/[\\/]/).pop();
+  if (!hash || !/\.gguf$/i.test(name)) return null;
+  return {
+    id: idOf(name), name, torrent: link, web: magnet.get("ws"),
+    // Only names it in the cache. The web address must not, or a link could put any file in its place.
+    url: `https://shared.invalid/${hash}/${encodeURIComponent(name)}`,
+  };
+}
+const linked = readLink();
 
 // Two tabs on one address would keep pushing each other off the relay, so only the first tab
 // that serves gets the saved address. The lock is released when this function's promise settles.
@@ -98,15 +121,16 @@ const claimAddress = () => new Promise((claimed) => {
 
 const megabytes = (bytes) => `${(bytes / 1e6).toFixed(0)} MB`;
 
-// Runs one step of sharing. Serving never depends on it: without it the engine downloads the model itself.
+// Runs one step of sharing, and returns whether it worked. If not, the engine downloads the model itself.
 async function share(step) {
   const started = serving;
   let current;
   try {
     const { Share } = await import("./share.js");
     if (serving !== started || !canShare()) return;
-    current = sharing ??= new Share({ url: started.model.url, torrent: torrentOf(started.model.id) });
+    current = sharing ??= new Share(started.model);
     await step(current);
+    return true;
   } catch (error) {
     if (current && sharing !== current) return; // the visitor stopped it
     log(`sharing stopped: ${error.message}`, true);
@@ -124,12 +148,12 @@ function stopSharing(options) {
 function notSharing() {
   if (!serving) return "Sharing starts when this tab serves.";
   if (serving.temporary) return "Not sharing: another tab of this page already serves.";
-  if (!MODELS.includes(serving.model)) return "Not sharing: only the listed models can be shared.";
   return "";
 }
 
 function showSharing() {
   $("sharing").hidden = !$("share").checked;
+  $("linkRow").hidden = !sharing?.magnet;
   if (!sharing) {
     $("sharing").textContent = notSharing();
     return;
@@ -137,13 +161,15 @@ function showSharing() {
   const { visitors, traffic } = sharing;
   $("sharing").textContent = `Connected to ${visitors} other ${visitors === 1 ? "visitor" : "visitors"}, `
     + `${megabytes(traffic.fromVisitors)} received from visitors, ${megabytes(traffic.sent)} sent to them`;
+  if (sharing.magnet) $("link").textContent = `${location.origin}${location.pathname}?model=${encodeURIComponent(serving.model.listed ? serving.model.id : sharing.magnet)}`;
 }
 setInterval(showSharing, 1000);
 
 const downloadShared = () => share(async (current) => {
+  $("status").textContent = "Looking for visitors who have the model…";
   if (!await current.download(EVENTS.progress)) return;
   const { fromVisitors, fromWeb } = current.traffic;
-  log(`model downloaded: ${megabytes(fromVisitors)} from other visitors, ${megabytes(fromWeb)} from Hugging Face`);
+  log(`model downloaded: ${megabytes(fromVisitors)} from other visitors, ${megabytes(fromWeb)} from ${current.torrent.startsWith("magnet:") ? "the web" : "Hugging Face"}`);
 });
 
 const seedShared = () => share(async (current) => {
@@ -151,11 +177,11 @@ const seedShared = () => share(async (current) => {
   log("passing the model on to other visitors");
 });
 
-// Only listed models have a torrent, and two tabs would write to the same files.
-const canShare = () => $("share").checked && MODELS.includes(serving.model) && !serving.temporary;
+// Two tabs would write to the same files.
+const canShare = () => $("share").checked && !serving.temporary;
 
 async function start() {
-  const model = chosenModel();
+  let model = chosenModel();
   const contextSize = Number($("context").value);
   const current = serving = { model, contextSize, publicURL: null };
   $("start").disabled = true;
@@ -169,14 +195,20 @@ async function start() {
   serving.temporary = !ownsAddress;
   if (!ownsAddress) log("another tab uses the saved address, so this one gets a temporary address");
 
-  if (canShare()) await downloadShared();
+  const isLink = model === linked;
+  if (isLink && !model.web && serving.temporary) return stop("Close the other tab of this page first.");
+  const shared = canShare() && model.torrent && await downloadShared();
   if (serving !== current) return;
+  if (isLink && !shared) {
+    if (!model.web) return stop("Nobody is sharing this model right now. The tab it came from must be open.");
+    model = serving.model = { id: model.id, url: model.web }; // like any other file on the web
+  }
 
   worker = new Worker("server.js", { type: "module" });
   worker.onmessage = ({ data }) => EVENTS[data.type](data);
   worker.onerror = (event) => EVENTS.failed({ message: event.message || "the worker could not start" });
   worker.postMessage({
-    model: { id: model.id, url: model.url, contextSize },
+    model: { id: model.id, url: model.url, file: model.file, sampling: model.sampling, withoutThinking: model.withoutThinking, contextSize },
     apiKey: saved.apiKey,
     relay: {
       requested: new URLSearchParams(location.search).getAll("relay"),
@@ -249,12 +281,22 @@ const EVENTS = {
 };
 
 for (const { id, label } of MODELS) $("model").add(new Option(label, id));
-$("model").add(new Option("Another GGUF file…", "custom"));
+$("model").add(new Option("A GGUF file on this computer…", "file"));
+$("model").add(new Option("A GGUF file on the web…", "url"));
+if (linked) $("model").add(new Option(`${linked.name}, from the link`, "link"), 0);
 $("model").onchange = () => {
-  $("custom").hidden = $("model").value !== "custom";
-  $("customUrl").required = !$("custom").hidden;
+  const choice = $("model").value;
+  for (const [name, input] of [["file", "customFile"], ["url", "customUrl"]]) {
+    $(input).parentElement.hidden = choice !== name;
+    $(input).required = choice === name;
+  }
+  $("linkNote").hidden = choice !== "link";
+  // Without a web address in the link, other visitors are the only source.
+  $("share").disabled = choice === "link" && !linked.web;
+  $("visitorsOnly").hidden = !$("share").disabled;
+  $("share").checked = $("share").disabled || saved.share;
+  showSharing();
 };
-$("share").checked = saved.share;
 $("share").onchange = () => {
   saved.share = $("share").checked;
   save();
@@ -310,4 +352,6 @@ $("try").onsubmit = async (event) => {
 };
 addEventListener("beforeunload", (event) => { if (serving) event.preventDefault(); });
 showMeter();
-showSharing();
+$("model").value = linked ? "link" : new URLSearchParams(location.search).get("model") ?? MODELS[0].id;
+if (!$("model").value) $("model").value = MODELS[0].id;
+$("model").onchange();
