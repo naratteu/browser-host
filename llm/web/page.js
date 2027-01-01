@@ -120,9 +120,20 @@ function stopSharing(options) {
   showSharing();
 }
 
+// Why a ticked tab is not sharing, or nothing while it is about to.
+function notSharing() {
+  if (!serving) return "Sharing starts when this tab serves.";
+  if (serving.temporary) return "Not sharing: another tab of this page already serves.";
+  if (!MODELS.includes(serving.model)) return "Not sharing: only the listed models can be shared.";
+  return "";
+}
+
 function showSharing() {
-  $("sharing").hidden = !sharing;
-  if (!sharing) return;
+  $("sharing").hidden = !$("share").checked;
+  if (!sharing) {
+    $("sharing").textContent = notSharing();
+    return;
+  }
   const { visitors, traffic } = sharing;
   $("sharing").textContent = `Connected to ${visitors} other ${visitors === 1 ? "visitor" : "visitors"}, `
     + `${megabytes(traffic.fromVisitors)} received from visitors, ${megabytes(traffic.sent)} sent to them`;
@@ -178,9 +189,9 @@ async function start() {
 
 function stop(message = "Stopped.") {
   worker?.terminate();
-  stopSharing();
   releaseAddress();
   worker = serving = null;
+  stopSharing();
   $("start").disabled = false;
   $("stop").hidden = $("progress").hidden = $("try").hidden = true;
   $("status").textContent = message;
@@ -249,6 +260,7 @@ $("share").onchange = () => {
   save();
   if (!saved.share) stopSharing({ discard: true });
   else if (serving?.loaded && canShare()) seedShared();
+  showSharing();
 };
 $("setup").onsubmit = (event) => { event.preventDefault(); start(); };
 $("stop").onclick = () => stop();
@@ -298,3 +310,4 @@ $("try").onsubmit = async (event) => {
 };
 addEventListener("beforeunload", (event) => { if (serving) event.preventDefault(); });
 showMeter();
+showSharing();

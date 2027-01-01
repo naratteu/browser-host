@@ -54,7 +54,8 @@ Hugging Face is a web seed in it, so a model with no other visitors still downlo
 arrives for a minute, the page downloads from Hugging Face without the torrent.
 
 - With Hugging Face blocked, LFM3 1.7B (1.1 GB) came entirely from one other tab, in 90 seconds.
-  That was two tabs on one computer. Two computers were not tested, and some networks block WebRTC.
+  That was two tabs on one computer.
+- Between two computers, both behind NAT, a tab sent about 4 MB/s. Some networks block WebRTC.
 - Ordinary torrent clients mostly cannot join, because browsers only speak WebRTC.
 - Tabs find each other through two public trackers. Without those, only Hugging Face is left.
 
