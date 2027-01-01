@@ -24,7 +24,9 @@ async function loadModel({ url, contextSize }) {
     progressCallback: ({ loaded, total }) => tell("progress", { loaded, total }),
   });
   engine = wllama;
-  tell("loaded", { contextSize: wllama.getLoadedContextInfo().n_ctx, gpu: !!navigator.gpu });
+  // The engine asks for the default adapter too, so this is the GPU it runs on.
+  const adapter = await navigator.gpu?.requestAdapter();
+  tell("loaded", { gpu: adapter && ([adapter.info.vendor, adapter.info.architecture].join(" ").trim() || "unknown") });
 }
 
 async function get(url, ms) {

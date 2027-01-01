@@ -26,11 +26,30 @@ The Responses API (`/v1/responses`, which Codex uses) and Anthropic's Messages A
 Thinking is off unless a request sets `reasoning_effort`, because a small model spends most of its
 output on it.
 
+## Models
+
+The browser downloads the model from Hugging Face once and keeps it. Measured on an Apple M3 Pro on
+2027-01-01, with thinking off. The agent task was one run of opencode 1.19: find a bug through a
+failing test, fix it, and run the test again.
+
+| Model | 8 small tool-call checks | Agent task | Read / write, tokens per second |
+| --- | --- | --- | --- |
+| Qwen3.5 2B | 6 | solved, 2 min 15 s | 323 / 45 |
+| MiniCPM5 2B | 8 | solved, 3 min 51 s | 196 / 36 |
+| Gemma 4 E2B | 6 | gave up | 536 / 34 |
+| LFM3 1.7B | 5 | changed the test instead of the bug | 319 / 53 |
+
+Qwen3.5 4B is listed but was not measured. Any other GGUF file can be used by its URL. LFM3 has its
+own license, which does not cover commercial use by companies with $10 million or more in revenue.
+
 ## What to expect
 
-Coding agents send long instructions. opencode 1.19 sends about 16,000 tokens before the first
-answer, which took 75 seconds to read with Qwen3.5 2B on an Apple M3 Pro. Later steps reuse that
-and took 1 to 4 seconds each. The context must be larger than those instructions.
+Coding agents send long instructions. opencode sends about 15,000 tokens before the first answer,
+which took 75 seconds to read with Qwen3.5 2B and 200 seconds with MiniCPM5 2B. Later steps reuse
+them and take seconds. The context must be larger than those instructions.
+
+Chrome decides which GPU a page gets, and the log on the page names it. On a computer with two, turn
+on `chrome://flags/#force-high-performance-gpu` if it names the weaker one.
 
 Without WebGPU the model runs on one CPU thread and is very slow.
 
@@ -38,7 +57,8 @@ Without WebGPU the model runs on one CPU thread and is very slow.
 
 The address is public, but every request except `/` needs the key. TLS ends in the tab, so the relay
 forwards encrypted traffic. The address's private key and the API key are kept in this site's
-`localStorage`, which is why both survive a reload.
+`localStorage`, which is why both survive a reload. A second tab gets a temporary address, because two
+tabs on one address would keep cutting each other off.
 
 ## How
 

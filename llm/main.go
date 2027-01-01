@@ -115,12 +115,14 @@ func serve(handler js.Value, w http.ResponseWriter, r *http.Request) {
 	each.Release()
 	w.WriteHeader(response.Get("status").Int())
 
+	flush := http.NewResponseController(w)
+	_ = flush.Flush() // the status goes out now, not with the first chunk
+
 	stream := response.Get("body")
 	if !stream.Truthy() {
 		return
 	}
 	reader := stream.Call("getReader")
-	flush := http.NewResponseController(w)
 	for {
 		result, err := await(reader.Call("read"))
 		if err != nil || result.Get("done").Bool() {

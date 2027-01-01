@@ -1,9 +1,11 @@
 // The page only shows and stores things. The server itself is server.js, in a worker.
-const HF = "https://huggingface.co/unsloth";
+const HF = "https://huggingface.co";
 const MODELS = [
-  { id: "qwen3.5-2b", label: "Qwen3.5 2B (1.3 GB)", url: `${HF}/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf` },
-  { id: "qwen3.5-0.8b", label: "Qwen3.5 0.8B (0.5 GB)", url: `${HF}/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf` },
-  { id: "qwen3.5-4b", label: "Qwen3.5 4B (2.7 GB)", url: `${HF}/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf` },
+  { id: "qwen3.5-2b", label: "Qwen3.5 2B (1.3 GB), balanced", url: `${HF}/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf` },
+  { id: "minicpm5-2b", label: "MiniCPM5 2B (1.6 GB), careful but slow", url: `${HF}/openbmb/MiniCPM5-2B-GGUF/resolve/main/MiniCPM5-2B-Q4_K_M.gguf` },
+  { id: "gemma-4-e2b", label: "Gemma 4 E2B (2.6 GB), for chat", url: `${HF}/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` },
+  { id: "lfm3-1.7b", label: "LFM3 1.7B (1.1 GB), smallest", url: `${HF}/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf` },
+  { id: "qwen3.5-4b", label: "Qwen3.5 4B (2.7 GB), for a strong GPU", url: `${HF}/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf` },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -89,7 +91,17 @@ function chosenModel() {
   return { id: file.replace(/\.gguf$/i, "").toLowerCase(), url };
 }
 
-function start() {
+// Two tabs on one address would keep pushing each other off the relay, so only the first tab
+// that serves gets the saved address. The lock is released when this function's promise settles.
+let releaseAddress = () => {};
+const claimAddress = () => new Promise((claimed) => {
+  navigator.locks.request(STORE, { ifAvailable: true }, (lock) => {
+    claimed(!!lock);
+    return lock && new Promise((resolve) => { releaseAddress = resolve; });
+  });
+});
+
+async function start() {
   const model = chosenModel();
   const contextSize = Number($("context").value);
   serving = { model, contextSize, publicURL: null };
@@ -97,6 +109,11 @@ function start() {
   $("stop").hidden = false;
   $("progress").hidden = false;
   $("status").textContent = "Loading the model…";
+
+  const ownsAddress = await claimAddress();
+  if (!serving) return releaseAddress(); // stopped in the meantime
+  serving.temporary = !ownsAddress;
+  if (!ownsAddress) log("another tab uses the saved address, so this one gets a temporary address");
 
   worker = new Worker("server.js", { type: "module" });
   worker.onmessage = ({ data }) => EVENTS[data.type](data);
@@ -107,14 +124,15 @@ function start() {
     relay: {
       requested: new URLSearchParams(location.search).getAll("relay"),
       lastRelay: saved.relay,
-      name: saved.name,
-      identity: saved.identity ?? undefined,
+      name: ownsAddress ? saved.name : `llm-${random(12)}`,
+      identity: (ownsAddress && saved.identity) || undefined,
     },
   });
 }
 
 function stop(message = "Stopped.") {
   worker?.terminate();
+  releaseAddress();
   worker = serving = null;
   $("start").disabled = false;
   $("stop").hidden = $("progress").hidden = $("try").hidden = true;
@@ -133,11 +151,13 @@ const EVENTS = {
   loaded({ gpu }) {
     $("progress").hidden = true;
     $("status").textContent = "Model loaded. Waiting for a public address…";
-    log(gpu ? "model loaded" : "model loaded without WebGPU, so it will be slow", !gpu);
+    log(gpu ? `model loaded on the GPU: ${gpu}` : "model loaded without WebGPU, so it will be slow", !gpu);
   },
   published({ publicURL, identity, relay }) {
-    Object.assign(saved, { identity, relay });
-    save();
+    if (!serving.temporary) {
+      Object.assign(saved, { identity, relay });
+      save();
+    }
     serving.publicURL = new URL(publicURL).origin; // without the default :443
     showConnection();
     log(`public address: ${serving.publicURL}`);
