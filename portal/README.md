@@ -17,8 +17,7 @@ address. Anyone who opens that address is answered by the tab:
 The page tries, in order:
 
 1. the relays given as `?relay=` query parameters, if any — and only those;
-2. a relay on `https://localhost`;
-3. the relays in Portal's [`registry.json`](https://github.com/gosuda/portal-tunnel/blob/main/registry.json).
+2. the relays in Portal's [`registry.json`](https://github.com/gosuda/portal-tunnel/blob/main/registry.json).
 
 It skips any relay that does not serve `/sdk/certificate-chain`. A browser cannot read the relay's
 certificate chain off a TLS handshake, and the connector needs it for tenant TLS. Relays serve it
@@ -26,7 +25,8 @@ from the release that added the browser connector
 ([gosuda/portal-tunnel#544](https://github.com/gosuda/portal-tunnel/pull/544)), so a public relay
 works here once it runs that release.
 
-A local relay with a self-signed certificate only works once the browser trusts it, for example by
+A relay on your own computer is only tried when asked for, with `?relay=https://localhost`. One with a
+self-signed certificate only works once the browser trusts it, for example by
 opening `https://localhost` and accepting the warning first. Browsers may also ask before a public
 page reaches `localhost`.
 

@@ -1,6 +1,5 @@
 // Tries relays in order until one exposes this tab, then logs every visit it answers.
 const REGISTRY_URL = "https://raw.githubusercontent.com/gosuda/portal-tunnel/main/registry.json";
-const LOCAL_RELAYS = ["https://localhost"];
 const READY_TIMEOUT_MS = 30000;
 
 const $ = (id) => document.getElementById(id);
@@ -49,7 +48,7 @@ async function candidates() {
   } catch {
     log("could not read registry.json", "bad");
   }
-  return [...LOCAL_RELAYS, ...listed];
+  return listed;
 }
 
 async function main() {
