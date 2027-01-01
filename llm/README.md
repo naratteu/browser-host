@@ -28,7 +28,7 @@ output on it.
 
 ## Models
 
-The browser downloads the model from Hugging Face once and keeps it. Measured on an Apple M3 Pro on
+The browser downloads the model once and keeps it. Measured on an Apple M3 Pro on
 2027-01-01, with thinking off. The agent task was one run of opencode 1.19: find a bug through a
 failing test, fix it, and run the test again.
 
@@ -41,6 +41,22 @@ failing test, fix it, and run the test again.
 
 Qwen3.5 4B is listed but was not measured. Any other GGUF file can be used by its URL. LFM3 has its
 own license, which does not cover commercial use by companies with $10 million or more in revenue.
+
+## Sharing the model
+
+With "Share the model with other visitors" on, the tab downloads the model from other visitors' tabs and
+from Hugging Face at the same time, and passes it on while it serves. It is off by default, because
+other visitors and the trackers can see the computer's IP address, and because it uses upload bandwidth.
+
+This is BitTorrent over WebRTC, with [WebTorrent](https://github.com/webtorrent/webtorrent). Each
+listed model has a torrent in `web/torrents/`, whose checksums every piece must match, whoever sent it.
+Hugging Face is a web seed in it, so a model with no other visitors still downloads. If nothing
+arrives for a minute, the page downloads from Hugging Face without the torrent.
+
+- With Hugging Face blocked, LFM3 1.7B (1.1 GB) came entirely from one other tab, in 90 seconds.
+  That was two tabs on one computer. Two computers were not tested, and some networks block WebRTC.
+- Ordinary torrent clients mostly cannot join, because browsers only speak WebRTC.
+- Tabs find each other through two public trackers. Without those, only Hugging Face is left.
 
 ## What to expect
 
@@ -69,6 +85,8 @@ tabs on one address would keep cutting each other off.
   which is llama.cpp's server code in WebAssembly and WebGPU. A worker, because browsers slow down
   the timers of background tabs.
 - `web/page.js`: the page.
+- `web/share.js`: sharing. It only fills and reads the engine's model cache. `web/models.js` lists the
+  models, and `node torrents.mjs` makes the torrents for new ones.
 
 ```bash
 ./build.sh                            # needs Go and npm

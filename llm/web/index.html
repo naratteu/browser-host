@@ -20,6 +20,9 @@
   .meter b { display:block; font-size:1.5rem; line-height:1.2; font-variant-numeric:tabular-nums; }
   select, input, button, textarea { font:inherit; color:inherit; }
   select, input { width:100%; padding:.45rem .6rem; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+  .check { display:flex; gap:.6rem; align-items:baseline; margin-top:1rem; }
+  .check input { width:auto; accent-color:var(--accent); }
+  .check .label { display:block; }
   button { padding:.45rem 1rem; border:1px solid var(--line); border-radius:8px; background:var(--card); cursor:pointer; }
   button.primary { background:var(--accent); border-color:var(--accent); color:var(--card); font-weight:600; }
   button:disabled { opacity:.5; cursor:default; }
@@ -52,12 +55,16 @@
       </select></label>
     </div>
     <label id="custom" hidden><span class="label">GGUF file URL</span><input id="customUrl" type="url" placeholder="https://huggingface.co/…/resolve/main/model.gguf"></label>
+    <label class="check"><input id="share" type="checkbox"><span>Share the model with other visitors
+      <span class="label">Downloads from their tabs as well as from Hugging Face, and passes the model on
+      while this tab serves. They can see this computer's IP address, and it uses upload bandwidth.</span></span></label>
     <div class="field" style="margin:1rem 0 0">
       <button class="primary" id="start">Start serving</button>
       <button type="button" id="stop" hidden>Stop</button>
       <span id="status" class="label" role="status"></span>
     </div>
     <progress id="progress" max="1" value="0" hidden></progress>
+    <div id="sharing" class="label" hidden></div>
   </form>
 
   <div class="card" id="connection" hidden>

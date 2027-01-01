@@ -2,3 +2,4 @@ node_modules/
 web/portal.wasm
 web/wasm_exec.js
 web/wllama/
+web/webtorrent.min.js

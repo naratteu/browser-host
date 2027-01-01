@@ -1,6 +1,8 @@
 {
   "private": true,
   "dependencies": {
-    "@wllama/wllama": "4.1.0"
-  }
+    "@wllama/wllama": "4.1.0",
+    "webtorrent": "3.0.22"
+  },
+  "type": "module"
 }

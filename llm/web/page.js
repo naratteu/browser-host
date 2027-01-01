@@ -1,12 +1,5 @@
 // The page only shows and stores things. The server itself is server.js, in a worker.
-const HF = "https://huggingface.co";
-const MODELS = [
-  { id: "qwen3.5-2b", label: "Qwen3.5 2B (1.3 GB), balanced", url: `${HF}/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf` },
-  { id: "minicpm5-2b", label: "MiniCPM5 2B (1.6 GB), careful but slow", url: `${HF}/openbmb/MiniCPM5-2B-GGUF/resolve/main/MiniCPM5-2B-Q4_K_M.gguf` },
-  { id: "gemma-4-e2b", label: "Gemma 4 E2B (2.6 GB), for chat", url: `${HF}/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` },
-  { id: "lfm3-1.7b", label: "LFM3 1.7B (1.1 GB), smallest", url: `${HF}/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf` },
-  { id: "qwen3.5-4b", label: "Qwen3.5 4B (2.7 GB), for a strong GPU", url: `${HF}/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf` },
-];
+import { MODELS, torrentOf } from "./models.js";
 
 const $ = (id) => document.getElementById(id);
 const random = (length) => Array.from(crypto.getRandomValues(new Uint8Array(length)), (b) => (b % 36).toString(36)).join("");
@@ -19,6 +12,7 @@ const saved = {
   apiKey: `sk-tab-${random(32)}`,
   identity: null,
   relay: null,
+  share: false,
   meter: { requests: 0, input: 0, cached: 0, output: 0 },
   ...JSON.parse(localStorage.getItem(STORE) ?? "{}"),
 };
@@ -26,7 +20,8 @@ const save = () => localStorage.setItem(STORE, JSON.stringify(saved));
 save();
 
 let worker = null;
-let serving = null; // {model, contextSize, publicURL} while the worker runs
+let serving = null; // {model, contextSize, publicURL, temporary, loaded} from Start to Stop
+let sharing = null; // the Share of the model being served, if the visitor chose to share
 
 function log(text, bad = false) {
   const line = document.createElement("li");
@@ -101,19 +96,70 @@ const claimAddress = () => new Promise((claimed) => {
   });
 });
 
+const megabytes = (bytes) => `${(bytes / 1e6).toFixed(0)} MB`;
+
+// Runs one step of sharing. Serving never depends on it: without it the engine downloads the model itself.
+async function share(step) {
+  const started = serving;
+  let current;
+  try {
+    const { Share } = await import("./share.js");
+    if (serving !== started || !canShare()) return;
+    current = sharing ??= new Share({ url: started.model.url, torrent: torrentOf(started.model.id) });
+    await step(current);
+  } catch (error) {
+    if (current && sharing !== current) return; // the visitor stopped it
+    log(`sharing stopped: ${error.message}`, true);
+    stopSharing({ discard: true });
+  }
+}
+
+function stopSharing(options) {
+  sharing?.stop(undefined, options);
+  sharing = null;
+  showSharing();
+}
+
+function showSharing() {
+  $("sharing").hidden = !sharing;
+  if (!sharing) return;
+  const { visitors, traffic } = sharing;
+  $("sharing").textContent = `Connected to ${visitors} other ${visitors === 1 ? "visitor" : "visitors"}, `
+    + `${megabytes(traffic.fromVisitors)} received from visitors, ${megabytes(traffic.sent)} sent to them`;
+}
+setInterval(showSharing, 1000);
+
+const downloadShared = () => share(async (current) => {
+  if (!await current.download(EVENTS.progress)) return;
+  const { fromVisitors, fromWeb } = current.traffic;
+  log(`model downloaded: ${megabytes(fromVisitors)} from other visitors, ${megabytes(fromWeb)} from Hugging Face`);
+});
+
+const seedShared = () => share(async (current) => {
+  await current.seed();
+  log("passing the model on to other visitors");
+});
+
+// Only listed models have a torrent, and two tabs would write to the same files.
+const canShare = () => $("share").checked && MODELS.includes(serving.model) && !serving.temporary;
+
 async function start() {
   const model = chosenModel();
   const contextSize = Number($("context").value);
-  serving = { model, contextSize, publicURL: null };
+  const current = serving = { model, contextSize, publicURL: null };
   $("start").disabled = true;
   $("stop").hidden = false;
+  $("progress").value = 0;
   $("progress").hidden = false;
   $("status").textContent = "Loading the model…";
 
   const ownsAddress = await claimAddress();
-  if (!serving) return releaseAddress(); // stopped in the meantime
+  if (serving !== current) return releaseAddress(); // stopped in the meantime
   serving.temporary = !ownsAddress;
   if (!ownsAddress) log("another tab uses the saved address, so this one gets a temporary address");
+
+  if (canShare()) await downloadShared();
+  if (serving !== current) return;
 
   worker = new Worker("server.js", { type: "module" });
   worker.onmessage = ({ data }) => EVENTS[data.type](data);
@@ -132,6 +178,7 @@ async function start() {
 
 function stop(message = "Stopped.") {
   worker?.terminate();
+  stopSharing();
   releaseAddress();
   worker = serving = null;
   $("start").disabled = false;
@@ -152,6 +199,8 @@ const EVENTS = {
     $("progress").hidden = true;
     $("status").textContent = "Model loaded. Waiting for a public address…";
     log(gpu ? `model loaded on the GPU: ${gpu}` : "model loaded without WebGPU, so it will be slow", !gpu);
+    serving.loaded = true;
+    if (canShare()) seedShared();
   },
   published({ publicURL, identity, relay }) {
     if (!serving.temporary) {
@@ -193,6 +242,13 @@ $("model").add(new Option("Another GGUF file…", "custom"));
 $("model").onchange = () => {
   $("custom").hidden = $("model").value !== "custom";
   $("customUrl").required = !$("custom").hidden;
+};
+$("share").checked = saved.share;
+$("share").onchange = () => {
+  saved.share = $("share").checked;
+  save();
+  if (!saved.share) stopSharing({ discard: true });
+  else if (serving?.loaded && canShare()) seedShared();
 };
 $("setup").onsubmit = (event) => { event.preventDefault(); start(); };
 $("stop").onclick = () => stop();
