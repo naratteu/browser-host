@@ -3,7 +3,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [portal/**, wiki/**, .github/workflows/pages.yml]
+    paths: [portal/**, wiki/**, llm/**, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -22,8 +22,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version-file: portal/go.mod
-          cache-dependency-path: portal/go.sum
+          go-version-file: llm/go.mod # the newest of the modules built here
+          cache-dependency-path: |
+            portal/go.sum
+            llm/go.sum
       - name: Build the WebAssembly connector
         working-directory: portal
         run: |
@@ -33,6 +35,10 @@ jobs:
         working-directory: wiki/serve
         run: |
           GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags "-s -w" -o ../../portal/web/portal-serve.wasm .
+      - name: Build the LLM API page
+        run: |
+          llm/build.sh
+          cp -R llm/web portal/web/llm
       - uses: actions/upload-pages-artifact@v3
         with:
           path: portal/web

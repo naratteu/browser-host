@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>This tab is an LLM API</title>
+<style>
+  :root { color-scheme: light dark; --ink:#1d1d1f; --bg:#faf9f7; --muted:#6b6b70; --line:#8883; --accent:#b4532a; --card:#fff; --bad:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e9e7e4; --bg:#15161a; --muted:#9a9aa0; --accent:#e0855a; --card:#1e1f24; --bad:#e8786b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 ui-sans-serif,system-ui,-apple-system,sans-serif; }
+  main { max-width:46rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
+  h1 { font-size:1.45rem; letter-spacing:-.02em; margin:0 0 .35rem; }
+  .lede { color:var(--muted); margin:0 0 1.75rem; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem 1.1rem; margin-bottom:1rem; }
+  .label { font-size:.8rem; color:var(--muted); }
+  .row { display:flex; gap:1rem; flex-wrap:wrap; }
+  .row > label { flex:1 1 12rem; }
+  .meter { flex-wrap:nowrap; justify-content:space-between; }
+  .meter b { display:block; font-size:1.5rem; line-height:1.2; font-variant-numeric:tabular-nums; }
+  select, input, button, textarea { font:inherit; color:inherit; }
+  select, input { width:100%; padding:.45rem .6rem; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+  button { padding:.45rem 1rem; border:1px solid var(--line); border-radius:8px; background:var(--card); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--card); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .field { display:flex; gap:.5rem; align-items:center; margin:.15rem 0 .7rem; }
+  .field code { flex:1; min-width:0; overflow-wrap:anywhere; color:var(--accent); font-weight:600; }
+  code, pre, ul { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.86em; }
+  pre { margin:.5rem 0 0; padding:.8rem; background:var(--bg); border-radius:8px; overflow-x:auto; }
+  progress { width:100%; accent-color:var(--accent); }
+  #reply { white-space:pre-wrap; margin:.75rem 0 0; min-height:1.6em; }
+  ul { list-style:none; margin:.5rem 0 0; padding:0; color:var(--muted); max-height:16rem; overflow-y:auto; }
+  .bad { color:var(--bad); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>This tab is an LLM API</h1>
+  <p class="lede">
+    A small language model runs on this computer's GPU, inside this tab, and answers on a public
+    address in OpenAI's API format. Point any tool that accepts a custom OpenAI base URL at it.
+    It works for as long as the tab stays open.
+  </p>
+
+  <form class="card" id="setup">
+    <div class="row">
+      <label><span class="label">Model</span><select id="model"></select></label>
+      <label><span class="label">Context, in tokens</span><select id="context">
+        <option value="8192">8,192</option><option value="16384">16,384</option>
+        <option value="32768" selected>32,768</option><option value="65536">65,536</option>
+      </select></label>
+    </div>
+    <label id="custom" hidden><span class="label">GGUF file URL</span><input id="customUrl" type="url" placeholder="https://huggingface.co/…/resolve/main/model.gguf"></label>
+    <div class="field" style="margin:1rem 0 0">
+      <button class="primary" id="start">Start serving</button>
+      <button type="button" id="stop" hidden>Stop</button>
+      <span id="status" class="label" role="status"></span>
+    </div>
+    <progress id="progress" max="1" value="0" hidden></progress>
+  </form>
+
+  <div class="card" id="connection" hidden>
+    <div class="label">Base URL</div>
+    <div class="field"><code id="baseUrl"></code><button data-copy="baseUrl">Copy</button></div>
+    <div class="label">API key</div>
+    <div class="field"><code id="apiKey"></code><button data-copy="apiKey">Copy</button><button id="newKey">Replace</button></div>
+    <div class="label">Model</div>
+    <div class="field"><code id="modelId"></code><button data-copy="modelId">Copy</button></div>
+    <label><span class="label">Setup for</span><select id="tool">
+      <option value="curl">curl</option><option value="opencode">opencode (opencode.json)</option>
+      <option value="python">OpenAI Python SDK</option><option value="env">Environment variables</option>
+    </select></label>
+    <pre id="snippet"></pre>
+    <div class="field" style="margin:.5rem 0 0"><button data-copy="snippet">Copy setup</button></div>
+  </div>
+
+  <form class="card" id="try" hidden>
+    <label><span class="label">Try it through the public address</span><input id="prompt" value="Say hello in Korean, in one sentence."></label>
+    <div class="field" style="margin:.6rem 0 0"><button>Send</button></div>
+    <p id="reply"></p>
+  </form>
+
+  <div class="card">
+    <div class="row meter">
+      <div><b id="requests">0</b><span class="label">requests</span></div>
+      <div><b id="input">0</b><span class="label">input tokens</span></div>
+      <div><b id="cached">0</b><span class="label">of them cached</span></div>
+      <div><b id="output">0</b><span class="label">output tokens</span></div>
+    </div>
+    <ul id="log"></ul>
+  </div>
+</main>
+<script type="module" src="page.js"></script>
+</body>
+</html>
